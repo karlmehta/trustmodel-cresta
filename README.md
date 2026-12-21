@@ -187,8 +187,8 @@ Enterprise clients (payers, lenders, insurers) can reference this cert in their 
 
 ## Who uses this
 
-- **BPO operators** (like Firstsource) who run Cresta on behalf of regulated enterprise clients and need independent trust evidence for HIPAA/FCRA audits
-- **Healthcare payers** (Cigna, Aetna, Molina) deploying Cresta for member services — need HIPAA compliance scoring independent of Cresta's own assertions
+- **BPO operators** who run Cresta on behalf of regulated enterprise clients and need independent third-party trust evidence for HIPAA/FCRA audits
+- **Healthcare payers** deploying Cresta for member services — need HIPAA compliance scoring independent of Cresta's own assertions
 - **Mortgage servicers** using Cresta for hardship conversations — need ECOA adverse action tracking and FCRA compliance scoring
 - **Insurance carriers** using Cresta for claims intake — need CCPA/TCPA compliance verification
 
