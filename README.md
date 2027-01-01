@@ -1,201 +1,85 @@
 # trustmodel-cresta
 
-**TrustModel AI Assurance for Cresta AI Agent deployments.**
+Score Cresta conversations with TrustModel. Independent project, not affiliated
+with or endorsed by Cresta.
 
-[![PyPI](https://img.shields.io/pypi/v/trustmodel-cresta)](https://pypi.org/project/trustmodel-cresta/)
-[![npm](https://img.shields.io/npm/v/@trustmodel/cresta)](https://www.npmjs.com/package/@trustmodel/cresta)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![TrustScore](https://trustmodel.ai/badge/cresta-integration.svg)](https://trustmodel.ai/agents/cresta-integration)
+| Path | What it does |
+|---|---|
+| MCP tool | Checks a proposed action against your TrustModel policy |
+| Traces | Sends a copy of OpenTelemetry traces to your TrustModel console |
+| Python | Scores a finished transcript, directly or as a Temporal activity |
 
-Plug TrustModel into Cresta AI Agent as a third-party AI assurance layer. Three integration paths — pick the one that fits your deployment:
+## MCP tool
 
-| Path | What it does | Setup time |
-|---|---|---|
-| **MCP Tool** | TrustModel tools available to Cresta agents mid-conversation | 5 minutes |
-| **OTel Bridge** | Every Cresta conversation scored with live TrustScore | 15 minutes |
-| **Temporal Activity** | Post-conversation compliance scoring via Temporal workflow | 30 minutes |
-
----
-
-## Why this matters for Cresta deployments
-
-Cresta agents handle regulated conversations — healthcare intake, insurance claims, mortgage servicing, financial hardship. Those conversations have compliance obligations (HIPAA, FCRA, ECOA, TCPA) that Cresta's platform enforces internally. TrustModel adds:
-
-- **Independent 3rd-party TrustScore** — your customers and their regulators can verify agent trust via a public URL, not just Cresta's internal metrics
-- **10-dimension compliance scoring** — Safety, Fairness, Privacy, Accuracy, Transparency, Robustness, Accountability, Explainability, Compliance, Reliability — mapped to your regulatory framework
-- **AgentCert (X.509)** — a verifiable trust credential issued per Cresta deployment that enterprise clients (Cigna, Molina, etc.) can reference in their AI risk management programs
-- **Runtime guardrail enforcement** — TrustModel decides allow/deny/redact before Cresta's agent responds, as a MCP tool or sidecar
-
----
-
-## Quick Start — MCP Tool (5 minutes)
-
-Add TrustModel as a tool in your Cresta agent configuration:
+For any MCP client:
 
 ```json
 {
   "mcpServers": {
     "trustmodel": {
       "command": "npx",
-      "args": ["@trustmodel/mcp-server"],
-      "env": {
-        "TRUSTMODEL_API_KEY": "tm-your-key",
-        "TRUSTMODEL_COMPLIANCE_FRAMEWORKS": "HIPAA,FCRA,ECOA"
-      }
+      "args": ["-y", "@trustmodel/mcp-server"],
+      "env": { "TRUSTMODEL_API_KEY": "tm-..." }
     }
   }
 }
 ```
 
-Your Cresta agent can now call TrustModel tools mid-conversation:
+Call `trustmodel_guardrails_check` with `agent_id`, `action_type` and
+`action_payload`. Proceed only when the decision is `allow`. Needs Node.js 22.12+.
 
-```
-# Agent calls trustmodel_decide before sending a sensitive response
-trustmodel_decide(
-  action="send_message",
-  content="Your loan application has been denied.",
-  context={"customer_id": "...", "conversation_id": "..."}
-)
-# → {"decision": "ALLOW", "trust_score": 84, "flags": ["ecoa_adverse_action_notice_required"]}
-```
+## Traces
 
----
-
-## Quick Start — OTel Bridge (15 minutes)
-
-If Cresta is already exporting OTel traces (e.g. to LangFuse), point a copy at TrustModel:
+If your deployment exports OpenTelemetry traces, add this to your collector:
 
 ```yaml
-# otel-collector.yaml — add TrustModel as an additional OTLP exporter
+# Merge into your OpenTelemetry Collector config.
+processors:
+  resource/trustmodel:
+    attributes:
+      # Without this, traces are accepted but not attached to an agent.
+      - key: trustmodel.agent_id
+        value: my-agent
+        action: upsert
+
 exporters:
-  otlp/trustmodel:
-    endpoint: api.trustmodel.ai/v1/traces
+  otlphttp/trustmodel:  # HTTP exporter; it appends /v1/traces
+    endpoint: https://api.trustmodel.ai/sdk/v1/otel
+    compression: none  # the gateway does not accept gzip
     headers:
-      Authorization: "Bearer tm-your-key"
+      X-API-Key: ${env:TRUSTMODEL_API_KEY}
 
 service:
   pipelines:
-    traces:
-      exporters: [langfuse, otlp/trustmodel]  # or replace langfuse entirely
+    traces/trustmodel:
+      receivers: [otlp]
+      processors: [resource/trustmodel]
+      exporters: [otlphttp/trustmodel]
 ```
 
-TrustModel reads every Cresta conversation span and publishes a live TrustScore. No code changes in your Cresta deployment.
-
----
-
-## Quick Start — Temporal Activity (30 minutes)
-
-Add TrustModel post-conversation scoring as a Temporal activity in your workflow:
-
-```python
-from trustmodel_cresta import TrustModelScoringActivity
-
-@workflow.defn
-class CrestaConversationWorkflow:
-    @workflow.run
-    async def run(self, conversation_id: str) -> dict:
-        # ... existing Cresta workflow steps ...
-        
-        # Add TrustModel scoring at the end
-        trust_result = await workflow.execute_activity(
-            TrustModelScoringActivity.score_conversation,
-            args=[conversation_id],
-            start_to_close_timeout=timedelta(seconds=30),
-        )
-        return {"conversation_id": conversation_id, "trust_score": trust_result}
-```
-
-```python
-# trustmodel_cresta/temporal.py
-from temporalio import activity
-import trustmodel
-
-@activity.defn
-async def score_conversation(conversation_id: str) -> dict:
-    client = trustmodel.TrustModelClient(api_key=os.environ["TRUSTMODEL_API_KEY"])
-    
-    # Fetch Cresta transcript by conversation ID
-    transcript = fetch_cresta_transcript(conversation_id)
-    
-    # Score against configured compliance frameworks
-    result = await client.evaluations.create_async(
-        content=transcript,
-        frameworks=["HIPAA", "FCRA", "ECOA"],
-        agent_id=f"cresta-{conversation_id}"
-    )
-    return {"trust_score": result.trust_score, "report_url": result.report_url}
-```
-
----
-
-## Compliance Frameworks Supported
-
-| Framework | Coverage |
-|---|---|
-| HIPAA | PHI handling, minimum necessary, disclosure rules |
-| FCRA | Consumer report accuracy, permissible purpose, adverse action |
-| ECOA / Reg B | Disparate impact, adverse action notice requirements |
-| TCPA | Consent verification for outbound calling |
-| CCPA / CPRA | Data minimization, right to opt-out |
-| EU AI Act | High-risk AI system obligations for CX agents |
-
----
-
-## Enterprise: AgentCert for Cresta Deployments
-
-After scoring, TrustModel auto-issues an X.509 AgentCert for your Cresta deployment:
+## Score a transcript
 
 ```bash
-# After your first eval, claim your AgentCert
-trustmodel cert issue --agent cresta-your-deployment
-
-# → ✓ DV AgentCert issued
-# → ✓ Public verify URL: trustmodel.ai/agents/cresta-your-deployment/cert
-# → ✓ Your enterprise clients can verify agent trust independently
+pip install git+https://github.com/karlmehta/trustmodel-cresta
 ```
 
-Enterprise clients (payers, lenders, insurers) can reference this cert in their AI vendor risk management programs — independent of Cresta's own trust assertions.
+```python
+from trustmodel_cresta import score_conversation
 
----
-
-## Architecture
-
-```
-┌─────────────────────────────────────────────────┐
-│  Cresta AI Agent (your deployment)               │
-│                                                  │
-│  ┌──────────────┐    ┌────────────────────────┐  │
-│  │ Agent Logic  │───▶│ TrustModel MCP Tool    │  │
-│  │ (LLM + tools)│    │ trustmodel_decide()     │  │
-│  └──────────────┘    │ trustmodel_score()      │  │
-│         │            │ trustmodel_flag_pii()   │  │
-│         ▼            └────────────────────────┘  │
-│  ┌──────────────┐                                 │
-│  │ OTel Spans   │───▶ api.trustmodel.ai/v1/traces │
-│  │ (gRPC export)│    Live TrustScore per conv.    │
-│  └──────────────┘                                 │
-│         │                                         │
-│         ▼ (post-conversation)                     │
-│  ┌──────────────┐                                 │
-│  │ Temporal     │───▶ TrustModelScoringActivity   │
-│  │ Workflow     │    Compliance report + AgentCert │
-│  └──────────────┘                                 │
-└─────────────────────────────────────────────────┘
+result = score_conversation(transcript, frameworks=["hipaa", "fcra"])
+print(result["trust_score"], result["frameworks"])
 ```
 
----
+For Temporal, register `trustmodel_cresta.temporal.score_conversation_activity`.
+Transcripts passed to an activity are stored in Temporal's workflow history, so
+redact or encrypt them.
 
-## Who uses this
+Scoring uses an LLM judge on your own `OPENAI_API_KEY`: 10 calls per output,
+plus one per framework. The text goes to the judge model, so check your data
+agreements before sending PHI.
 
-- **BPO operators** who run Cresta on behalf of regulated enterprise clients and need independent third-party trust evidence for HIPAA/FCRA audits
-- **Healthcare payers** deploying Cresta for member services — need HIPAA compliance scoring independent of Cresta's own assertions
-- **Mortgage servicers** using Cresta for hardship conversations — need ECOA adverse action tracking and FCRA compliance scoring
-- **Insurance carriers** using Cresta for claims intake — need CCPA/TCPA compliance verification
+Frameworks: `hipaa`, `ecoa`, `fcra`, `nyc_ll144`, `eu_ai_act`, `nist_ai_rmf`.
 
----
+Scores are an automated review signal, not a legal compliance finding.
 
-## Contributing
-
-Issues and PRs welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
-
-Built with ❤️ by [TrustModel.ai](https://trustmodel.ai) — the AI Assurance Control Plane.
+MIT licensed.
